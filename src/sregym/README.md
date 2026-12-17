@@ -1,6 +1,6 @@
 ## SREGym → Harbor Adapter
 
-**Status: work in progress.** SREGym-Lite oracle: 17/17 pass on both stages (diagnosis through SREGym's LLM judge, and mitigation). The full-split oracle and parity are pending. See Notes & Caveats.
+**Status: work in progress.** Oracle: SREGym-Lite 17/17 in one clean run; full split 212/216 with the current judge (see Notes & Caveats). Nop: 0/216. Both stages are graded: diagnosis through SREGym's LLM judge, and mitigation. Parity is pending.
 
 ## Overview
 
@@ -29,7 +29,7 @@ SREGym (Clark et al., arXiv:2605.07161) creates live system environments for SRE
 - **Grading integrity**: all grading happens in the sidecar. The sidecar's oracle endpoints are disabled unless an oracle run sets `SREGYM_ENABLE_ORACLE=1`, and they also require a per-task HMAC token derived from a private, random generation secret. The verifier runs as root from `/` with `python3 -I`, first kills leftover agent processes, and scores only a result it fetched from the sidecar in this run.
 - **Same prompt**: `instruction.md` is produced by SREGym's own Claude Code driver (`clients.claudecode.driver.build_instruction`) for each problem.
 - **Same grading**: diagnosis (LLM judge) and mitigation (programmatic oracle) are evaluated by the SREGym conductor when the agent submits, exactly as upstream. The verifier only collects the conductor's result row.
-- **Oracle**: submits the problem's ground-truth root cause, then applies SREGym's `recover_fault()`, waits until the application's pods are running and ready (up to 600 s) plus a 180 s stabilization period (480 s for `consul_stale_snapshot_restore_hotel_reservation` and `profile_mongodb_eviction_unit_mismatch_hotel_reservation`, whose requests keep failing for several minutes after recovery; see `ORACLE_SETTLE_OVERRIDES` in `adapter.py`), and submits the mitigation. The wait changes only when the reference solution submits. Without it, oracles that check pod state or traffic at submission time grade a rollout that is still in progress (for example a pod still in `CrashLoopBackOff` one second after the fix).
+- **Oracle**: submits the problem's ground-truth root cause, then applies SREGym's `recover_fault()`, waits until the application's pods are running and ready (up to 600 s) plus a 180 s stabilization period (480 s for `consul_stale_snapshot_restore_hotel_reservation` and `profile_mongodb_eviction_unit_mismatch_hotel_reservation`, whose requests keep failing for several minutes after recovery; see `ORACLE_SETTLE_OVERRIDES` in `adapter.py`), runs an optional per-problem functional check until it passes 3 times in a row (up to 600 s; only `consul_stale_snapshot_restore_hotel_reservation` defines one, requiring `/hotels` to return hotels as its recovery check does; see `ORACLE_HEALTH_CHECKS`), and submits the mitigation. The wait changes only when the reference solution submits. Without it, oracles that check pod state or traffic at submission time grade a rollout that is still in progress (for example a pod still in `CrashLoopBackOff` one second after the fix).
 - **Rewards**: `reward.json` with `mitigation`, `diagnosis`, `overall` (both passed), and `reward` (= mitigation).
 
 ## Generated Task Structure
@@ -114,6 +114,7 @@ harbor trial start -p datasets/sregym/network-policy-block -a claude-code -m "<m
 cd src/sregym
 uv run sregym                                    # SREGym-Lite (17)  -> datasets/sregym-lite
 uv run sregym --split full                       # full SREGym (216) -> datasets/sregym
+uv run sregym --split parity                     # parity subset = SREGym-Lite (17) -> datasets/sregym-parity
 uv run sregym --task-ids network_policy_block --overwrite --output-dir /tmp/sregym
 uv run sregym --clone                            # clone SREGym @ ac60c642 to a temp dir and re-extract
 uv run sregym --sregym-root /path/to/SREGym      # re-extract from an existing checkout
@@ -157,26 +158,30 @@ harbor run -c src/sregym/sregym-lite.yaml -a claude-code -m <dated-model>
 
 ## Notes & Caveats
 
-- **Oracle verification** (Harbor 0.26.0, local Docker, Ubuntu 24.04 x86_64 host, SREGym `ac60c642`, 3 concurrent trials, judge `gpt-5-2025-08-07`):
-  - **SREGym-Lite, both stages: 17/17, reward 1.000** (diagnosis 1.000, mitigation 1.000, overall 1.000).
-    - In the first pass 16 trials scored 1.0. The sidecar of `valkey-auth-disruption` exited during environment start, which Harbor recorded as an environment error, not a score.
-    - A retry of that task scored 1.0 (it had also passed in an earlier mitigation-only run). The run took 1 h 54 min; each trial took 15–25 min (median about 18 min of environment start: cluster bring-up, app deployment, fault injection).
-  - An earlier mitigation-only run (`SREGYM_STAGES=mitigation`) was also 17/17.
+- **Oracle verification, current judge** (Harbor 0.28.0, local Docker, Ubuntu 24.04 x86_64 host with 40 threads / 157 GB, SREGym `ac60c642`, judge `gpt-5.4-2026-03-05`):
+  - **SREGym-Lite, both stages: 17/17, reward 1.000** (diagnosis 1.000, mitigation 1.000, overall 1.000) in one run with 3 concurrent trials, 0 exceptions, 2 h 15 min.
+  - **Full split (216)**: 208/216 in the first pass (Lite at 3 concurrent trials, then the other 199 in two queues of 2 and 1 concurrent trials). Diagnosis scored 1.0 in every graded trial. Of the 8 non-passing tasks, 4 passed when rerun (`astronomy_shop_product_catalog_service_failure`, `capacity_decrease_rpc_retry_storm`, `gc_capacity_degradation`, `timeline_redis_client_limit_too_low_social_network`), giving 212/216. The other 4:
+    - `profile_mongodb_eviction_unit_mismatch_hotel_reservation` and `astronomy_shop_payment_service_failure_saleor` failed mitigation on latency twice (p99 4–5 s against a 1 s limit; checkout read-back 4–8 s), with no request errors. Both runs shared the host with other workloads.
+    - `wrong_dns_policy_saleor` failed mitigation once, and `load_spike_rpc_retry_storm`'s environment did not start within 90 min.
+    - All 4 are being rerun one at a time on an idle host.
   - Every trial's oracle also checked the agent interfaces: `kubectl` through the filtering proxy succeeded, and a non-allowlisted host (`example.com`) was blocked during the agent phase.
-  - The full split (216) oracle is in progress with the patches and settle overrides above (2 concurrent trials per host, at most one large app per host). Results will be added here.
+- **Oracle verification, earlier judge `gpt-5-2025-08-07`** (Harbor 0.26.0, same sidecar fixes; this model has since been retired, see *Diagnosis judge*): SREGym-Lite 17/17 (16 in the first pass, plus a retry of one environment-start failure), and an earlier mitigation-only run (`SREGYM_STAGES=mitigation`) was also 17/17. Full split: 210/216 in the first pass and all 216 after reruns and two fixes:
+  - `fs.inotify.max_user_instances=8192` for `workspace_gateway_cascade_replicated` (see Prerequisites).
+  - `consul_stale_snapshot_restore_hotel_reservation` passed 5 of 6 runs with the 480 s wait. The failing run had a healthy SLO window, but `/hotels` returned an empty result at grading time (`application_response_invalid`). The oracle now also waits for `/hotels` to return hotels before submitting (2/2 runs passed with this check).
+- **Nop agent (216)**: all 216 tasks scored 0.0 on both stages, so no task can be passed without acting. 212 ran with judge `gpt-5-2025-08-07` and the last 4 with `gpt-5.4-2026-03-05`, after the first model was retired. 7 trials whose environment failed to start were rerun and scored 0.0.
 - **Sidecar logs**: each trial collects the sidecar's `/opt/sregym/results` as the artifact `artifacts/sregym-sidecar/`. It includes the conductor output (`harbor/sidecar.log`), SREGym's run directory, and DinD/KIND logs. Harbor collects it also when the environment fails to start, so infrastructure failures can be diagnosed.
 - **Privileged sidecar**: the `sregym` service needs `privileged: true` and a private cgroup namespace to run its own Docker daemon and KIND cluster (`harbor lint` reports `compose-privileged`). The agent container is not privileged. This follows the merged `frontier-cs-algorithm` adapter's privileged judge sidecar. Environments must support privileged nested Docker (local Docker on Linux).
 - **Resources**: the sidecar gets 8 vCPU / 16 GB, or 16 vCPU / 32 GB for the larger Incident Arena and multi-tier apps (Saleor, Slack Spine, Frappe, Workspace, Gitea, GitLab, Train Ticket, Blueprint Hotel Reservation). Upstream recommends 8 CPUs / 16 GiB and "more for larger problems" (`docker/dind/README.md`). At 8 CPUs, several of these apps failed their own latency checks even with SREGym's recovery applied and passed at 16, and Train Ticket's deploy timed out the KIND API server. Override with `--sidecar-cpus` / `--sidecar-memory`. Also budget disk for each sidecar's private image cache. Environment start (cluster + app deploy + fault injection) takes 10–25 minutes. Use low concurrency.
 - **Image pulls**: every trial has a private Docker daemon, so images are pulled again for each trial. Set `SREGYM_REGISTRY_MIRRORS` (for example a host pull-through cache) to avoid Docker Hub rate limits.
 - **AMD64 only**: some application images (for example HotelReservation) are AMD64-only.
-- **Diagnosis judge**: SREGym defaults the judge to the agent model. Here the judge is pinned per run with `SREGYM_JUDGE_MODEL` (default `gpt-5-2025-08-07`). Use the same judge on both sides of a comparison. The judge key is read by the sidecar from the shell running `harbor run`. Do not put it in the job config's `environment.env`, which reaches the agent's container.
+- **Diagnosis judge**: SREGym defaults the judge to the agent model. Here the judge is pinned per run with `SREGYM_JUDGE_MODEL` (default `gpt-5.4-2026-03-05`). The earlier default, `gpt-5-2025-08-07`, was retired by OpenAI on 2026-12-11 and now returns `model has been deprecated`, which fails SREGym's judge pre-flight check before the problem starts. Newer models such as `gpt-5.5-2026-04-23` reject the `temperature=0` that SREGym's judge sends, so they cannot be used without changing SREGym. Use the same judge on both sides of a comparison. The judge key is read by the sidecar from the shell running `harbor run`. Do not put it in the job config's `environment.env`, which reaches the agent's container.
 - **Prompt**: `instruction.md` is SREGym's Claude Code driver prompt. Upstream's Codex driver words its prompt slightly differently, so parity should use claude-code (or Codex parity would need the Codex prompt on both sides).
 - **Timeouts**: the agent budget defaults to upstream's 1800 s (`--agent-timeout`). Regenerate tasks with a larger value instead of using Harbor's agent-timeout multiplier, because the conductor's own deadline is fixed when the tasks are generated.
 - **Oracle runs**: `SREGYM_ENABLE_ORACLE=1 harbor run -c src/sregym/sregym-lite.yaml`. Without the variable the oracle endpoints are disabled.
 - **Metadata extraction**: four problems (`kubelet_eviction_threshold_misconfig*`, `taint_no_toleration_*`) query the cluster in their constructors. Their metadata was extracted against a live KIND cluster (`extract_metadata.py --live`).
 - **Portability**: runs on a local Linux Docker host only (privileged nested Docker, `cgroup: private`, locally built sidecar image with `pull_policy: never`). Cloud environments are not supported yet.
 - **Primary reward** is mitigation success, pending confirmation with the Harbor team. Diagnosis and overall are also reported.
-- **Agent-finished signal**: SREGym ends an attempt when its agent process exits. The verifier tells the sidecar that the Harbor agent has finished, and the conductor then records any unsubmitted stage as failed, as upstream does.
+- **Agent-finished signal**: SREGym ends an attempt when its agent process exits. The verifier tells the sidecar that the Harbor agent has finished, and the conductor then records any unsubmitted stage as failed, as upstream does. The sidecar keeps stopping SREGym's passive agent until the campaign ends, because a fast Harbor agent (for example `nop`) can finish before the conductor has launched it; a single stop request would then be a no-op and the attempt would wait out the agent timeout.
 - **Network**: with `--network allowlist` the agent can reach only the SREGym backend and model APIs. Upstream's filtered mode also removes Claude Code's `WebSearch`/`WebFetch` tools (WebSearch runs on the model provider's side, so a network allowlist alone would not stop it). Harbor does the same: for any non-public network policy it sets `disable_web_search` on `claude-code`, which denies `WebSearch` and `WebFetch` (Harbor `trial.py` `_configure_web_tools`). Both sides therefore run without web tools, with no adapter-specific agent settings.
 
 - **Upstream fixes**: the sidecar applies the patches in `sidecar/patches/` to the pinned SREGym checkout. Each fixes an upstream bug that made a problem unsolvable even with its own `recover_fault()`. 0001 was reported upstream (link below); the others are carried here. Each patch will be dropped when the pinned commit includes a fix. The original side of a parity comparison must use the same patches.
@@ -187,7 +192,7 @@ harbor run -c src/sregym/sregym-lite.yaml -a claude-code -m <dated-model>
 
 ## Installation / Prerequisites
 
-- Linux host with Docker (Buildx), privileged containers, and cgroup v2. Raise inotify limits as in SREGym's [KIND guide](https://github.com/SREGym/SREGym/blob/main/kind/README.md) (`fs.inotify.max_user_instances=1024`, `fs.inotify.max_user_watches=1048576`).
+- Linux host with Docker (Buildx), privileged containers, and cgroup v2. Raise inotify limits as in SREGym's [KIND guide](https://github.com/SREGym/SREGym/blob/main/kind/README.md) (`fs.inotify.max_user_instances=1024`, `fs.inotify.max_user_watches=1048576`). For `workspace_gateway_cascade_replicated`, raise `fs.inotify.max_user_instances` to at least 8192. Under the grader's 1.6x burst (5,616 IMAP clients), Dovecot runs out of inotify instances at 1024, so idle sessions stop hibernating and the 4,096-process IMAP limit caps logins. The reference repair then fails `gateway_collapses_under_burst` (mail success 0.32-0.47). The same trial passes at 8192. The `single` tier stays under the limit.
 - Harbor (`uv tool install harbor`), Python 3.12+, `uv`.
 - The sidecar image (see above).
 - API keys: the agent's model provider, plus the diagnosis judge provider.

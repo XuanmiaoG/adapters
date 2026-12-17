@@ -41,7 +41,7 @@ SREGYM_REPO = "https://github.com/SREGym/SREGym.git"
 DEFAULT_SIDECAR_IMAGE = f"sregym-harbor-sidecar:{SREGYM_COMMIT}"
 # Dated judge model ID (upstream defaults the judge to the agent model; pin
 # one judge for both sides of a comparison).
-DEFAULT_JUDGE_MODEL = "gpt-5-2025-08-07"
+DEFAULT_JUDGE_MODEL = "gpt-5.4-2026-03-05"
 
 # Problems that cannot run on SREGym's emulated (KIND-in-DinD) cluster. The
 # reasons are taken from upstream (environment_ports.NOT_PORTED,
@@ -111,8 +111,28 @@ ORACLE_SETTLE_OVERRIDES = {
 }
 
 
+# Optional functional check the reference solution runs after settling and
+# before submitting mitigation: a shell body for app_healthy() that returns 0
+# once the application answers like the grader expects. The oracle submits
+# after 3 consecutive passes (or after ORACLE_HEALTH_TIMEOUT_SEC, default 600 s).
+# Like the settle wait, this changes only when the oracle submits.
+DEFAULT_ORACLE_HEALTH_CHECK = "    return 0"
+ORACLE_HEALTH_CHECKS = {
+    # HotelReservationRecoveryCheck requires /hotels to return hotel features.
+    # Under heavy host load, search sometimes keeps returning an empty result
+    # for a while after recovery even though pods are Ready and the loadgen
+    # sees HTTP 200, and one oracle run failed that check.
+    "consul_stale_snapshot_restore_hotel_reservation": (
+        "    timeout 60 kubectl exec -n hotel-reservation deploy/frontend -- \\\n"
+        "        wget -q -T 15 -O- 'http://localhost:5000/hotels?inDate=2015-04-09&outDate=2015-04-10&lat=37.7749&lon=-122.4194' \\\n"
+        "        2>/dev/null | grep -q '\"Feature\"'"
+    ),
+}
+
+
 # Splits. "lite" is upstream's SREGym-Lite suite (sregym/conductor/problem_sets.py).
-SPLITS = ("lite", "lite-ia", "full")
+# "parity" is the parity subset: the same 17 problems as "lite".
+SPLITS = ("lite", "lite-ia", "parity", "full")
 
 
 @dataclass(frozen=True)
@@ -211,10 +231,13 @@ class SregymAdapter:
         unknown = set(ORACLE_SETTLE_OVERRIDES) - set(problems)
         if unknown:
             raise ValueError(f"ORACLE_SETTLE_OVERRIDES names unknown problems: {sorted(unknown)}")
+        unknown = set(ORACLE_HEALTH_CHECKS) - set(problems)
+        if unknown:
+            raise ValueError(f"ORACLE_HEALTH_CHECKS names unknown problems: {sorted(unknown)}")
         for pid, err in sorted(data.get("failures", {}).items()):
             logger.warning("skipping %s: metadata extraction failed (%s)", pid, err.splitlines()[0])
 
-        if self.split == "lite":
+        if self.split in ("lite", "parity"):
             selected = [p for p in problems.values() if "sregym-lite" in p["suites"]]
         elif self.split == "lite-ia":
             selected = [p for p in problems.values() if "sregym-lite-ia" in p["suites"]]
@@ -269,6 +292,7 @@ class SregymAdapter:
             "problem_id": pid,
             "app_name": app_info["app_name"],
             "oracle_settle_sec": str(ORACLE_SETTLE_OVERRIDES.get(problem["problem_id"], DEFAULT_ORACLE_SETTLE_SEC)),
+            "oracle_health_check": ORACLE_HEALTH_CHECKS.get(problem["problem_id"], DEFAULT_ORACLE_HEALTH_CHECK),
             "app_namespaces": " ".join(app_info.get("namespaces") or [app_info["namespace"]]),
             "app_class": problem["app_class"],
             "sregym_commit": SREGYM_COMMIT,

@@ -121,5 +121,26 @@ wait_settled "$READY_TIMEOUT_SEC"
 echo "stabilizing for ${SETTLE_SEC}s"
 sleep "$SETTLE_SEC"
 wait_settled 120
+# Per-problem functional check (empty for most problems): require 3
+# consecutive passes before submitting.
+app_healthy() {
+{oracle_health_check}
+}
+HEALTH_TIMEOUT_SEC="${ORACLE_HEALTH_TIMEOUT_SEC:-600}"
+health_deadline=$((SECONDS + HEALTH_TIMEOUT_SEC))
+health_ok=0
+while [ "$health_ok" -lt 3 ]; do
+    if app_healthy; then
+        health_ok=$((health_ok + 1))
+    else
+        health_ok=0
+        echo "application check failed; waiting"
+    fi
+    if [ "$SECONDS" -ge "$health_deadline" ]; then
+        echo "application check not stable after ${HEALTH_TIMEOUT_SEC}s; continuing"
+        break
+    fi
+    if [ "$health_ok" -lt 3 ]; then sleep 10; fi
+done
 echo "submitting mitigation"
 submit ""

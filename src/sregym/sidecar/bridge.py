@@ -324,16 +324,32 @@ def _request_finish() -> None:
         _state["finish_requested"] = True
         if _state["phase"] == "ready":
             _state["phase"] = "finishing"
-    try:
-        mod = _capture_sregym_module()
-        lock = getattr(mod, "_launcher_cleanup_lock", None)
-        if lock is not None:
-            with lock:
-                _launcher().cleanup_agent(AGENT_NAME, timeout=5)
-        else:
-            _launcher().cleanup_agent(AGENT_NAME, timeout=5)
-    except Exception:
-        log.warning("cleanup_agent failed: %s", traceback.format_exc())
+    threading.Thread(target=_stop_passive_agent, name="finish", daemon=True).start()
+
+
+def _stop_passive_agent() -> None:
+    """Stop the passive agent now, or as soon as the conductor launches it.
+
+    A fast Harbor agent (e.g. nop) can finish before the conductor has started
+    its passive agent (it may still be pulling the egress proxy image). A
+    single cleanup_agent() call would then be a no-op, and the passive agent
+    would wait out --agent-timeout. Keep stopping it until the campaign ends.
+    """
+    while _get()["phase"] != "done":
+        try:
+            mod = _capture_sregym_module()
+            launcher = _launcher()
+            if AGENT_NAME in getattr(launcher, "_procs", {AGENT_NAME: None}):
+                lock = getattr(mod, "_launcher_cleanup_lock", None)
+                if lock is not None:
+                    with lock:
+                        launcher.cleanup_agent(AGENT_NAME, timeout=5)
+                else:
+                    launcher.cleanup_agent(AGENT_NAME, timeout=5)
+                log.info("passive agent stopped")
+        except Exception:
+            log.warning("cleanup_agent failed: %s", traceback.format_exc())
+        time.sleep(2)
 
 
 class Handler(BaseHTTPRequestHandler):
