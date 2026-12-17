@@ -1,6 +1,6 @@
 ## SREGym → Harbor Adapter
 
-**Status: work in progress.** Oracle: SREGym-Lite 17/17 in one clean run; full split 212/216 with the current judge (see Notes & Caveats). Nop: 0/216. Both stages are graded: diagnosis through SREGym's LLM judge, and mitigation. Parity is pending.
+**Status: work in progress.** Oracle: SREGym-Lite 17/17 in one clean run; full split 214/216 with the current judge (see Notes & Caveats). Nop: 0/216. Both stages are graded: diagnosis through SREGym's LLM judge, and mitigation. Parity is pending.
 
 ## Overview
 
@@ -160,10 +160,9 @@ harbor run -c src/sregym/sregym-lite.yaml -a claude-code -m <dated-model>
 
 - **Oracle verification, current judge** (Harbor 0.28.0, local Docker, Ubuntu 24.04 x86_64 host with 40 threads / 157 GB, SREGym `ac60c642`, judge `gpt-5.4-2026-03-05`):
   - **SREGym-Lite, both stages: 17/17, reward 1.000** (diagnosis 1.000, mitigation 1.000, overall 1.000) in one run with 3 concurrent trials, 0 exceptions, 2 h 15 min.
-  - **Full split (216)**: 208/216 in the first pass (Lite at 3 concurrent trials, then the other 199 in two queues of 2 and 1 concurrent trials). Diagnosis scored 1.0 in every graded trial. Of the 8 non-passing tasks, 4 passed when rerun (`astronomy_shop_product_catalog_service_failure`, `capacity_decrease_rpc_retry_storm`, `gc_capacity_degradation`, `timeline_redis_client_limit_too_low_social_network`), giving 212/216. The other 4:
-    - `profile_mongodb_eviction_unit_mismatch_hotel_reservation` and `astronomy_shop_payment_service_failure_saleor` failed mitigation on latency twice (p99 4–5 s against a 1 s limit; checkout read-back 4–8 s), with no request errors. Both runs shared the host with other workloads.
-    - `wrong_dns_policy_saleor` failed mitigation once, and `load_spike_rpc_retry_storm`'s environment did not start within 90 min.
-    - All 4 are being rerun one at a time on an idle host.
+  - **Full split (216)**: 208/216 in the first pass (Lite at 3 concurrent trials, then the other 199 in two queues of 2 and 1 concurrent trials). Diagnosis scored 1.0 in every graded trial. Of the 8 non-passing tasks, 4 passed on a rerun (`astronomy_shop_product_catalog_service_failure`, `capacity_decrease_rpc_retry_storm`, `gc_capacity_degradation`, `timeline_redis_client_limit_too_low_social_network`) and 2 more on a second rerun, alone on an idle host (`astronomy_shop_payment_service_failure_saleor`, `wrong_dns_policy_saleor`), giving **214/216**. The other 2:
+    - `profile_mongodb_eviction_unit_mismatch_hotel_reservation` failed mitigation in 3 runs (`slo_violated`). In the first two, requests succeeded but p99 latency stayed at 4–5 s against a 1 s limit; in the third, on an idle host, 40% of requests failed after `recover_fault()`. It passed with the earlier judge after the 480 s settle was added. Upstream's own Harbor port reports this problem at 0.0 in two oracle runs on plain Docker (`docs/harbor.md` on SREGym's `harbor-1.2` branch).
+    - `load_spike_rpc_retry_storm`: environment start timed out twice (90 min). The retry storm makes the KIND API server stop responding during fault calibration (`SSLEOFError` on `/apis/apps/v1/...`), and the conductor's cleanup then times out. It passed once with the earlier judge on a different host. Upstream's Harbor port excludes this problem because "its retry storm grows memory without bound (16 GiB, then thrashing the host)".
   - Every trial's oracle also checked the agent interfaces: `kubectl` through the filtering proxy succeeded, and a non-allowlisted host (`example.com`) was blocked during the agent phase.
 - **Oracle verification, earlier judge `gpt-5-2025-08-07`** (Harbor 0.26.0, same sidecar fixes; this model has since been retired, see *Diagnosis judge*): SREGym-Lite 17/17 (16 in the first pass, plus a retry of one environment-start failure), and an earlier mitigation-only run (`SREGYM_STAGES=mitigation`) was also 17/17. Full split: 210/216 in the first pass and all 216 after reruns and two fixes:
   - `fs.inotify.max_user_instances=8192` for `workspace_gateway_cascade_replicated` (see Prerequisites).

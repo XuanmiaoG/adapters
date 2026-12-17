@@ -73,7 +73,7 @@
           "None"
         ],
         "parity_costs": "$0",
-        "notes": "Excluded (6): node_clock_drift_hotel_reservation (non-emulated cluster only), kubelet_crash (needs node access), latent_sector_error, latent_sector_error_saleor, silent_data_corruption, silent_data_corruption_frappe (khaos hardware faults). Oracle with judge gpt-5.4-2026-03-05: 212/216 (208 first pass, 4 on rerun); 4 being rerun on an idle host (2 fail latency SLOs under host load, 1 mitigation failure, 1 environment-start timeout). With the earlier judge gpt-5-2025-08-07 (since retired): 216/216 after reruns. Nop: 0/216."
+        "notes": "Excluded (6): node_clock_drift_hotel_reservation (non-emulated cluster only), kubelet_crash (needs node access), latent_sector_error, latent_sector_error_saleor, silent_data_corruption, silent_data_corruption_frappe (khaos hardware faults). Oracle with judge gpt-5.4-2026-03-05: 214/216 (208 first pass, 6 on rerun); profile_mongodb_eviction_unit_mismatch_hotel_reservation fails its latency/error SLO after recover_fault() and load_spike_rpc_retry_storm's environment start times out (both also fail or are excluded in upstream's own Harbor port). With the earlier judge gpt-5-2025-08-07 (since retired): 216/216 after reruns. Nop: 0/216."
       }
     ]
   }
